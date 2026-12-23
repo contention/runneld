@@ -6,19 +6,25 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -35,17 +41,77 @@ jobs:
           brew install tmux
           tmux -V
 
-      - name: Lint and vet
+      - name: Format, vet, and lint
         run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Files not formatted with gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+          go mod verify
           go vet ./...
           sh -n scripts/install.sh
 
+      - name: ShellCheck installer script
+        if: runner.os == 'Linux'
+        run: shellcheck scripts/install.sh
+
       - name: Run tests
-        run: go test -v -race ./...
+        run: go test -v -race -count=1 ./...
 
       - name: Verify cross-compilation
         run: |
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build .
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build .
-          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build .
-          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build .
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null .
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null .
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
+
+  release-dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Validate GoReleaser config
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: check
+
+      - name: Build snapshot release artifacts
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean
+
+      - name: Smoke test release artifacts and checksums
+        run: |
+          set -euo pipefail
+          test -f dist/checksums.txt
+          for target in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do
+            match="$(find dist -maxdepth 1 -name "runneld_*_${target}.tar.gz" | head -n 1)"
+            test -n "$match"
+          done
+          test -n "$(find dist -maxdepth 1 -name '*.deb' | head -n 1)"
+          test -n "$(find dist -maxdepth 1 -name '*.rpm' | head -n 1)"
+
+          archive="$(find dist -maxdepth 1 -name 'runneld_*_linux_amd64.tar.gz' | head -n 1)"
+          archive_name="$(basename "$archive")"
+          (cd dist && awk -v f="${archive_name}" '$2 == f {print; exit}' checksums.txt | sha256sum -c -)
+
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          tar -xzf "$archive" -C "$tmpdir"
+          test -x "$tmpdir/runneld"
+          test -f "$tmpdir/LICENSE"
+          test -f "$tmpdir/README.md"
+          test -f "$tmpdir/packaging/systemd/runneld.service"
+          test -f "$tmpdir/packaging/launchd/com.contention.runneld.plist"
+          "$tmpdir/runneld" version

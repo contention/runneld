@@ -292,16 +292,10 @@ func TestRunneldEndToEnd(t *testing.T) {
 		return len(w) == 2 && w[1].Name == "after-rename"
 	})
 
-	resolvedDirB, _ := filepath.EvalSymlinks(dirB)
-	panePathOut, _, err := tmux.run(ctx, "list-panes", "-t", "=work", "-F", "#{pane_current_path}")
-	if err != nil {
-		t.Fatalf("failed to read pane_current_path: %v", err)
-	}
-	gotPanePath := strings.TrimSpace(panePathOut)
-	gotResolved, _ := filepath.EvalSymlinks(gotPanePath)
-	if gotPanePath != dirB && gotResolved != resolvedDirB {
-		t.Fatalf("expected new window to open in %q, got %q", dirB, gotPanePath)
-	}
+	waitForDir(t, dirB, 3*time.Second, func() (string, error) {
+		out, _, err := tmux.run(ctx, "list-panes", "-t", "=work", "-F", "#{pane_current_path}")
+		return out, err
+	})
 
 	// Disconnect cleanly; renamed session must remain alive in tmux.
 	_ = conn.Close(websocket.StatusNormalClosure, "done")
@@ -738,14 +732,39 @@ func TestCreateSessionDefaultsToHomeDir(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cwd, err := tmux.SessionCWD(ctx, "home-default")
-	if err != nil {
-		t.Fatalf("SessionCWD failed: %v", err)
-	}
-	if eval, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = eval
-	}
-	if cwd != fakeHome {
-		t.Fatalf("expected new session without dir to start in home %q, got %q", fakeHome, cwd)
+	waitForDir(t, fakeHome, 3*time.Second, func() (string, error) {
+		return tmux.SessionCWD(ctx, "home-default")
+	})
+}
+
+// waitForDir polls fetch until it returns a directory matching want (comparing both
+// raw and symlink-resolved paths) or timeout expires. On Linux, tmux new-session and
+// new-window return before the forked shell completes chdir(), so #{pane_current_path}
+// can briefly report the tmux server's working directory immediately after creation.
+func waitForDir(t *testing.T, want string, timeout time.Duration, fetch func() (string, error)) {
+	t.Helper()
+	wantResolved, _ := filepath.EvalSymlinks(want)
+	deadline := time.Now().Add(timeout)
+	var lastGot string
+	var lastErr error
+	for {
+		got, err := fetch()
+		if err == nil {
+			lastGot = strings.TrimSpace(got)
+			lastErr = nil
+			gotResolved, _ := filepath.EvalSymlinks(lastGot)
+			if lastGot == want || (wantResolved != "" && gotResolved == wantResolved) {
+				return
+			}
+		} else {
+			lastErr = err
+		}
+		if time.Now().After(deadline) {
+			if lastErr != nil {
+				t.Fatalf("expected directory %q, last error: %v", want, lastErr)
+			}
+			t.Fatalf("expected directory %q, got %q", want, lastGot)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }

@@ -46,15 +46,15 @@ type Notification struct {
 }
 
 type createNotificationRequest struct {
-	Session    string `json:"session"`
-	WindowID   string `json:"window_id,omitempty"`
-	WindowName string `json:"window_name,omitempty"`
-	PaneID     string `json:"pane_id,omitempty"`
-	Kind       string `json:"kind,omitempty"`
-	Agent      string `json:"agent,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Body       string `json:"body,omitempty"`
-	Source     string `json:"source,omitempty"`
+	Session              string `json:"session"`
+	WindowID             string `json:"window_id,omitempty"`
+	WindowName           string `json:"window_name,omitempty"`
+	PaneID               string `json:"pane_id,omitempty"`
+	Kind                 string `json:"kind,omitempty"`
+	Agent                string `json:"agent,omitempty"`
+	Title                string `json:"title,omitempty"`
+	Body                 string `json:"body,omitempty"`
+	Source               string `json:"source,omitempty"`
 	Command              string `json:"command,omitempty"`
 	Force                bool   `json:"force,omitempty"`
 	VerifyPanePermission bool   `json:"verify_pane_permission,omitempty"`
@@ -625,7 +625,7 @@ func (s *Server) handleAckNotifications(w http.ResponseWriter, r *http.Request) 
 	}
 	acked := s.notifications.Ack(req)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"acked":               acked,
+		"acked":                acked,
 		"unread_notifications": s.notifications.UnreadCount(),
 	})
 }

@@ -34,10 +34,10 @@ const (
 
 // clientControlMessage represents JSON commands sent from the iOS app over WebSocket text frames.
 type clientControlMessage struct {
-	Type         string `json:"type"`
-	Cols         uint16 `json:"cols,omitempty"`
-	Rows         uint16 `json:"rows,omitempty"`
-	Lines        int    `json:"lines,omitempty"`
+	Type         string   `json:"type"`
+	Cols         uint16   `json:"cols,omitempty"`
+	Rows         uint16   `json:"rows,omitempty"`
+	Lines        int      `json:"lines,omitempty"`
 	ID           string   `json:"id,omitempty"`
 	PaneID       string   `json:"pane_id,omitempty"`
 	Index        *int     `json:"index,omitempty"`

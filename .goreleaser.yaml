@@ -5,7 +5,6 @@ project_name: runneld
 before:
   hooks:
     - go vet ./...
-    - go test -race ./...
 
 builds:
   - id: runneld
@@ -13,6 +12,8 @@ builds:
     binary: runneld
     env:
       - CGO_ENABLED=0
+    flags:
+      - -trimpath
     goos:
       - darwin
       - linux
@@ -57,6 +58,9 @@ nfpms:
     contents:
       - src: packaging/systemd/runneld-pkg.service
         dst: /usr/lib/systemd/user/runneld.service
+
+release:
+  prerelease: auto
 
 changelog:
   sort: asc

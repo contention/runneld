@@ -22,9 +22,9 @@ var (
 	ErrNotGitRepo      = errors.New("not a git repository")
 	ErrGitLookupFailed = errors.New("git lookup failed")
 	validCommitRef     = regexp.MustCompile(`^[0-9a-fA-F]{4,64}$`)
-	validBranchNameRe = regexp.MustCompile(`^[a-zA-Z0-9._/@-]{1,128}$`)
-	gitRemoteURLRe    = regexp.MustCompile(`https?://[^\s<>"]+`)
-	gitPushRefRe      = regexp.MustCompile(`(?m)^\s*(?:\*\s+\[new branch\]|[0-9a-fA-F]+\.\.\.?[0-9a-fA-F]+)\s+\S+\s+->\s+(\S+)`)
+	validBranchNameRe  = regexp.MustCompile(`^[a-zA-Z0-9._/@-]{1,128}$`)
+	gitRemoteURLRe     = regexp.MustCompile(`https?://[^\s<>"]+`)
+	gitPushRefRe       = regexp.MustCompile(`(?m)^\s*(?:\*\s+\[new branch\]|[0-9a-fA-F]+\.\.\.?[0-9a-fA-F]+)\s+\S+\s+->\s+(\S+)`)
 )
 
 const (
