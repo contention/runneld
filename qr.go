@@ -104,8 +104,9 @@ func EncodeQR(data []byte) (*QRCode, error) {
 	}, nil
 }
 
-// RenderTerminal renders the QR code using compact Unicode half-block characters
-// with a standard ISO/IEC 18004 4-module quiet zone so iOS Camera and Vision scanners read it reliably.
+// RenderTerminal renders the QR code using plain Unicode half-block characters
+// with a standard ISO/IEC 18004 4-module quiet zone (used when ANSI colors are
+// unavailable, e.g. NO_COLOR or non-TTY pipes).
 func (q *QRCode) RenderTerminal() string {
 	const quiet = 4
 	total := q.Size + quiet*2
@@ -118,9 +119,6 @@ func (q *QRCode) RenderTerminal() string {
 		return q.Modules[rr][cc]
 	}
 
-	// Render with white quiet zone / light modules using inverted colors:
-	// On dark terminal backgrounds, a bright glyph (█/▀/▄) represents LIGHT (white)
-	// and space represents DARK (black), matching standard terminal QR tools.
 	var sb strings.Builder
 	for r := 0; r < total; r += 2 {
 		for c := 0; c < total; c++ {
@@ -143,6 +141,130 @@ func (q *QRCode) RenderTerminal() string {
 		sb.WriteByte('\n')
 	}
 	return sb.String()
+}
+
+// RenderTerminalANSI renders the QR code using compact ANSI-colored half-blocks.
+// Uniform white/black module pairs use full-cell background spaces (\x1b[107m / \x1b[40m)
+// so terminal line-spacing does not bleed through the quiet zone or solid runs,
+// and explicit black/white colors keep contrast crisp on both light and dark themes.
+func (q *QRCode) RenderTerminalANSI() string {
+	const quiet = 4
+	total := q.Size + quiet*2
+	isDark := func(r, c int) bool {
+		rr := r - quiet
+		cc := c - quiet
+		if rr < 0 || rr >= q.Size || cc < 0 || cc >= q.Size {
+			return false
+		}
+		return q.Modules[rr][cc]
+	}
+
+	const (
+		styleWhiteBG = "\x1b[107m"
+		styleBlackBG = "\x1b[40m"
+		styleMixed   = "\x1b[30;107m"
+		styleReset   = "\x1b[0m"
+	)
+
+	var sb strings.Builder
+	for r := 0; r < total; r += 2 {
+		curStyle := ""
+		for c := 0; c < total; c++ {
+			topLight := !isDark(r, c)
+			botLight := true
+			if r+1 < total {
+				botLight = !isDark(r+1, c)
+			}
+			var style string
+			var ch rune
+			switch {
+			case topLight && botLight:
+				style = styleWhiteBG
+				ch = ' '
+			case !topLight && !botLight:
+				style = styleBlackBG
+				ch = ' '
+			case !topLight && botLight:
+				style = styleMixed
+				ch = '▀'
+			default: // topLight && !botLight
+				style = styleMixed
+				ch = '▄'
+			}
+			if style != curStyle {
+				sb.WriteString(style)
+				curStyle = style
+			}
+			sb.WriteRune(ch)
+		}
+		sb.WriteString(styleReset)
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+// RenderTerminalANSIFull renders each QR module as two spaces with explicit ANSI
+// black/white background colors and zero Unicode block glyphs. Because terminal
+// background fills always span 100% of the cell height including line spacing,
+// this avoids inter-line gaps in every terminal/font when the viewport is large enough.
+func (q *QRCode) RenderTerminalANSIFull() string {
+	const quiet = 4
+	total := q.Size + quiet*2
+	isDark := func(r, c int) bool {
+		rr := r - quiet
+		cc := c - quiet
+		if rr < 0 || rr >= q.Size || cc < 0 || cc >= q.Size {
+			return false
+		}
+		return q.Modules[rr][cc]
+	}
+
+	const (
+		styleWhiteBG = "\x1b[107m"
+		styleBlackBG = "\x1b[40m"
+		styleReset   = "\x1b[0m"
+	)
+
+	var sb strings.Builder
+	for r := 0; r < total; r++ {
+		curStyle := ""
+		for c := 0; c < total; c++ {
+			style := styleWhiteBG
+			if isDark(r, c) {
+				style = styleBlackBG
+			}
+			if style != curStyle {
+				sb.WriteString(style)
+				curStyle = style
+			}
+			sb.WriteString("  ")
+		}
+		sb.WriteString(styleReset)
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+// RenderTerminalFor selects the best terminal QR rendering style for the current
+// terminal capabilities and size.
+func (q *QRCode) RenderTerminalFor(style string, isTTY, noColor bool, cols, rows int) string {
+	normalized := strings.ToLower(strings.TrimSpace(style))
+	if normalized == "plain" || !isTTY || noColor {
+		return q.RenderTerminal()
+	}
+	switch normalized {
+	case "wide":
+		return q.RenderTerminalANSIFull()
+	case "compact":
+		return q.RenderTerminalANSI()
+	default: // "auto"
+		const quiet = 4
+		total := q.Size + quiet*2
+		if cols >= total*2 && rows >= total+6 {
+			return q.RenderTerminalANSIFull()
+		}
+		return q.RenderTerminalANSI()
+	}
 }
 
 func encodeQRDataCodewords(data []byte, spec qrVersionSpec) []byte {

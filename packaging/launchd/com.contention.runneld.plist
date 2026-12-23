@@ -12,7 +12,7 @@
     <string>com.contention.runneld</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/homebrew/bin/runneld</string>
+        <string>/Users/YOUR_USER/.local/bin/runneld</string>
         <string>--addr</string>
         <string>:7681</string>
     </array>

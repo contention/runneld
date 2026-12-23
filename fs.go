@@ -134,18 +134,13 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dirFile, err := os.Open(cleanPath)
+	dirFile, info, firstBatch, firstReadErr, err := s.openDirFirstBatch(r.Context(), cleanPath, s.effectiveDirOpenTimeout())
 	if err != nil {
 		writeFSError(w, err)
 		return
 	}
 	defer dirFile.Close()
 
-	info, err := dirFile.Stat()
-	if err != nil {
-		writeFSError(w, err)
-		return
-	}
 	if !info.IsDir() {
 		writeJSONError(w, http.StatusBadRequest, "path is not a directory")
 		return
@@ -158,8 +153,14 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 	collected := make([]sortableDir, 0, 64)
 	truncated := false
 
-	for {
-		batch, readErr := dirFile.ReadDir(1024)
+	for first := true; ; first = false {
+		var batch []os.DirEntry
+		var readErr error
+		if first {
+			batch, readErr = firstBatch, firstReadErr
+		} else {
+			batch, readErr = dirFile.ReadDir(1024)
+		}
 		for _, entry := range batch {
 			name := entry.Name()
 			if !showHidden && strings.HasPrefix(name, ".") {
@@ -231,18 +232,13 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dirFile, err := os.Open(cleanPath)
+	dirFile, info, firstBatch, firstReadErr, err := s.openDirFirstBatch(r.Context(), cleanPath, s.effectiveDirOpenTimeout())
 	if err != nil {
 		writeFSError(w, err)
 		return
 	}
 	defer dirFile.Close()
 
-	info, err := dirFile.Stat()
-	if err != nil {
-		writeFSError(w, err)
-		return
-	}
 	if !info.IsDir() {
 		writeJSONError(w, http.StatusBadRequest, "path is not a directory")
 		return
@@ -255,8 +251,14 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	collected := make([]sortableFile, 0, 64)
 	truncated := false
 
-	for {
-		batch, readErr := dirFile.ReadDir(1024)
+	for first := true; ; first = false {
+		var batch []os.DirEntry
+		var readErr error
+		if first {
+			batch, readErr = firstBatch, firstReadErr
+		} else {
+			batch, readErr = dirFile.ReadDir(1024)
+		}
 		for _, entry := range batch {
 			name := entry.Name()
 			if !showHidden && strings.HasPrefix(name, ".") {

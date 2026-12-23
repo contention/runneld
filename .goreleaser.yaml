@@ -58,41 +58,6 @@ nfpms:
       - src: packaging/systemd/runneld-pkg.service
         dst: /usr/lib/systemd/user/runneld.service
 
-brews:
-  - name: runneld
-    repository:
-      owner: contention
-      name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-    commit_author:
-      name: github-actions[bot]
-      email: 41898282+github-actions[bot]@users.noreply.github.com
-    directory: Formula
-    homepage: https://github.com/contention/runneld
-    description: Lightweight Go daemon for Runnel iOS (macOS & Linux)
-    license: MIT
-    dependencies:
-      - name: tmux
-    install: |
-      bin.install "runneld"
-    service: |
-      run [opt_bin/"runneld", "--addr", ":7681"]
-      keep_alive true
-      environment_variables PATH: "#{HOMEBREW_PREFIX}/bin:/usr/local/bin:/usr/bin:/bin"
-      log_path var/"log/runneld.log"
-      error_log_path var/"log/runneld.log"
-    caveats: |
-      Initialize your persistent token and view the pairing QR code:
-        runneld init
-
-      Then start the background service:
-        brew services start runneld
-
-      View the pairing QR code and token anytime with:
-        runneld pair
-    test: |
-      assert_match "runneld", shell_output("#{bin}/runneld version")
-
 changelog:
   sort: asc
   filters:

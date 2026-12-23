@@ -32,6 +32,8 @@ func main() {
 			os.Exit(runPairCommand(os.Args[2:]))
 		case "service":
 			os.Exit(runServiceCommand(os.Args[2:]))
+		case "permissions":
+			os.Exit(runPermissionsCommand(os.Args[2:]))
 		case "notify":
 			os.Exit(runNotifyCommand(os.Args[2:]))
 		case "hooks":
@@ -59,6 +61,7 @@ func printRootUsage() {
 	fmt.Println("  runneld init [flags]              Generate/save token and display pairing QR code")
 	fmt.Println("  runneld pair [flags]              Show saved pairing URI and QR code")
 	fmt.Println("  runneld service <action> [flags]  Manage background service (install|uninstall|start|stop|status)")
+	fmt.Println("  runneld permissions [flags]       Check or grant macOS folder / Full Disk Access permissions")
 	fmt.Println("  runneld notify [flags]            Send an agent or tmux bell notification to runneld")
 	fmt.Println("  runneld hooks <action> [flags]    Manage native agent hooks (status|install|uninstall)")
 	fmt.Println("  runneld version                   Print version information")

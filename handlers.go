@@ -37,6 +37,7 @@ type HealthResponse struct {
 	Arch                string `json:"arch"`
 	TmuxAvailable       bool   `json:"tmux_available"`
 	TmuxVersion         string `json:"tmux_version,omitempty"`
+	FullDiskAccess      *bool  `json:"full_disk_access,omitempty"`
 	UnreadNotifications int    `json:"unread_notifications,omitempty"`
 }
 
@@ -89,9 +90,16 @@ type Server struct {
 	bellHookMu        sync.Mutex
 	bellHookCheckedAt atomic.Int64
 
-	// Optional overrides for async permission-prompt verification (used in tests).
+	fdaCheckMu   sync.Mutex
+	cachedFDA    bool
+	fdaCheckedAt time.Time
+
+	// Optional overrides for async permission-prompt verification and TCC tests.
 	permissionVerifyDelay time.Duration
 	capturePaneTail       func(ctx context.Context, target string, lines int) (string, error)
+	fdaProbePaths         []string
+	dirOpenTimeout        time.Duration
+	dirOpenFn             func(path string) dirOpenResult
 }
 
 func NewServer(tmux *TmuxClient, token string, cfgs ...ServerConfig) *Server {
@@ -339,6 +347,8 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("GET /fs/list", s.handleListFiles)
 	authed.HandleFunc("GET /fs/file", s.handleReadFile)
 	authed.HandleFunc("PUT /fs/file", s.requireWritable(s.handleWriteFile))
+	authed.HandleFunc("GET /permissions", s.handlePermissionsStatus)
+	authed.HandleFunc("POST /permissions/probe", s.handlePermissionsProbe)
 	authed.HandleFunc("GET /git/status", s.handleGitStatus)
 	authed.HandleFunc("GET /git/diff", s.handleGitDiff)
 	authed.HandleFunc("POST /git/stage", s.requireWritable(s.handleGitStage))
@@ -380,12 +390,13 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	tmuxOK, tmuxVer := s.checkTmuxCached(r.Context())
 	writeJSON(w, http.StatusOK, HealthResponse{
-		Status:        "ok",
-		Version:       buildVersion,
-		OS:            runtime.GOOS,
-		Arch:          runtime.GOARCH,
-		TmuxAvailable: tmuxOK,
-		TmuxVersion:   tmuxVer,
+		Status:         "ok",
+		Version:        buildVersion,
+		OS:             runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		TmuxAvailable:  tmuxOK,
+		TmuxVersion:    tmuxVer,
+		FullDiskAccess: s.checkFullDiskAccessCached(),
 	})
 }
 

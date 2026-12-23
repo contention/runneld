@@ -4,24 +4,23 @@ Lightweight Go daemon for macOS and Linux (`amd64` / `arm64`) that connects your
 
 ## Installation
 
-### macOS (Homebrew)
-
-```bash
-brew install tmux
-brew install contention/tap/runneld
-runneld init
-brew services start runneld
-```
-
-### Linux & macOS (Install Script)
+### macOS & Linux (Recommended)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/contention/runneld/main/scripts/install.sh | sh
+```
+
+The installer downloads the latest verified release binary to `~/.local/bin/runneld` (falling back to building from source if needed), offers to add it to your `PATH` and install `tmux`, initializes your persistent bearer token with a pairing QR code, starts the background service (`launchd` on macOS, `systemd --user` on Linux), and guides you through macOS folder access setup. Re-running the same command upgrades an existing installation and restarts the service.
+
+For non-interactive / scripted installs, set `RUNNELD_NO_SETUP=1`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/contention/runneld/main/scripts/install.sh | RUNNELD_NO_SETUP=1 sh
 runneld init
 runneld service install
 ```
 
-On headless Linux servers, enable lingering so your `systemd --user` service survives SSH logouts and reboots:
+On macOS, `runneld` requires `tmux` (e.g. `brew install tmux`). On headless Linux servers, enable lingering so your `systemd --user` service survives SSH logouts and reboots:
 
 ```bash
 sudo loginctl enable-linger "$USER"
@@ -40,9 +39,10 @@ go build -o runneld .
 | Command | Description |
 | :--- | :--- |
 | `runneld [flags]` | Start runneld (automatically loads `~/.config/runneld/token` if no token flag/env is passed). |
-| `runneld init [--rotate] [--host HOST]` | Generate/persist bearer token (`0600`), check `tmux`/`git`, and print a `runnel://pair?...` URI + terminal QR code. |
-| `runneld pair [--host HOST] [--no-qr]` | Print current pairing URI, token, and terminal QR code. |
+| `runneld init [--rotate] [--host HOST] [--install-service]` | Generate/persist bearer token (`0600`), check `tmux`/`git`, print a `runnel://pair?...` URI + terminal QR code, and optionally install the background service. |
+| `runneld pair [--host HOST] [--no-qr] [--qr-style auto\|compact\|wide\|plain]` | Print current pairing URI, token, and terminal QR code. |
 | `runneld service <install\|uninstall\|start\|stop\|status>` | Install or control the background service (`launchd` LaunchAgent on macOS, `systemd --user` on Linux). |
+| `runneld permissions [--probe] [--open-settings] [--status]` | Check or grant macOS folder / Full Disk Access permissions for the background `runneld` LaunchAgent. |
 | `runneld version` | Print version, commit, and OS/architecture. |
 
 ### Server Flags & Environment Variables

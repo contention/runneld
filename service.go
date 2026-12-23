@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/creack/pty"
 )
 
 const (
@@ -209,7 +211,7 @@ func firstLANIPv4() string {
 	return ""
 }
 
-func printPairingBlock(host, token, tokenPath string, showQR bool) {
+func printPairingBlock(host, token, tokenPath string, showQR bool, qrStyle string) {
 	uri := buildPairingURI(host, token)
 	fmt.Println()
 	fmt.Printf("  Host:        %s\n", host)
@@ -221,10 +223,18 @@ func printPairingBlock(host, token, tokenPath string, showQR bool) {
 
 	if showQR {
 		if qr, err := EncodeQR([]byte(uri)); err == nil {
+			isTTY := isTerminalFile(os.Stdout)
+			noColor := os.Getenv("NO_COLOR") != "" || strings.EqualFold(os.Getenv("TERM"), "dumb")
+			var cols, rows int
+			if isTTY {
+				if r, c, err := pty.Getsize(os.Stdout); err == nil {
+					rows, cols = r, c
+				}
+			}
 			fmt.Println()
 			fmt.Println("Scan this QR code in Runnel (Settings or Onboarding → Scan QR):")
 			fmt.Println()
-			fmt.Print(qr.RenderTerminal())
+			fmt.Print(qr.RenderTerminalFor(qrStyle, isTTY, noColor, cols, rows))
 		}
 	}
 	fmt.Println()
@@ -236,6 +246,7 @@ func runInitCommand(args []string) int {
 	hostOverride := fs.String("host", "", "Override advertised host:port for pairing QR/URI")
 	rotate := fs.Bool("rotate", false, "Generate a fresh token even if one already exists")
 	noQR := fs.Bool("no-qr", false, "Do not print the terminal QR code")
+	qrStyle := fs.String("qr-style", "auto", "Terminal QR rendering style: auto, compact, wide, or plain")
 	installSvc := fs.Bool("install-service", false, "Also install and start the background service")
 	installHooks := fs.Bool("install-hooks", false, "Install native notification hooks for detected coding agents")
 	if err := fs.Parse(args); err != nil {
@@ -285,7 +296,7 @@ func runInitCommand(args []string) int {
 		host = detectPairingHost(ctx, *addr)
 	}
 
-	printPairingBlock(host, token, tokenPath, !*noQR)
+	printPairingBlock(host, token, tokenPath, !*noQR, *qrStyle)
 
 	if home, homeErr := os.UserHomeDir(); homeErr == nil {
 		hm := HookManager{
@@ -324,7 +335,7 @@ func runInitCommand(args []string) int {
 	fmt.Println("Next steps:")
 	if runtime.GOOS == "darwin" {
 		fmt.Println("  • Start as background service:  runneld service install")
-		fmt.Println("    (or if installed via Homebrew: brew services start runneld)")
+		fmt.Println("  • Grant macOS folder access:    runneld permissions")
 	} else {
 		fmt.Println("  • Start as systemd service:     runneld service install")
 	}
@@ -338,6 +349,7 @@ func runPairCommand(args []string) int {
 	addr := fs.String("addr", envOrDefault("RUNNELD_ADDR", ":7681"), "HTTP listen address")
 	hostOverride := fs.String("host", "", "Override advertised host:port")
 	noQR := fs.Bool("no-qr", false, "Print pairing URI without QR code")
+	qrStyle := fs.String("qr-style", "auto", "Terminal QR rendering style: auto, compact, wide, or plain")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -365,7 +377,7 @@ func runPairCommand(args []string) int {
 		host = detectPairingHost(ctx, *addr)
 	}
 
-	printPairingBlock(host, token, tokenPath, !*noQR)
+	printPairingBlock(host, token, tokenPath, !*noQR, *qrStyle)
 	return 0
 }
 
@@ -538,6 +550,7 @@ func printServiceUsage() {
 	fmt.Println("  --socket <name>      Optional tmux socket name (-L)")
 	fmt.Println("  --fs-root <roots>    Optional comma-separated allowed roots")
 	fmt.Println("  --read-only          Run runneld in read-only mode")
+	fmt.Println("  --skip-permissions   Skip interactive macOS folder permission setup")
 }
 
 func serviceInstall(args []string) int {
@@ -546,6 +559,7 @@ func serviceInstall(args []string) int {
 	socket := fs.String("socket", os.Getenv("TMUX_SOCKET"), "Optional tmux socket name")
 	fsRoots := fs.String("fs-root", os.Getenv("RUNNELD_FS_ROOTS"), "Optional comma-separated allowed roots")
 	readOnly := fs.Bool("read-only", false, "Run runneld in read-only mode")
+	skipPermissions := fs.Bool("skip-permissions", false, "Skip interactive macOS folder permission setup")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -595,7 +609,7 @@ func serviceInstall(args []string) int {
 
 	switch runtime.GOOS {
 	case "darwin":
-		return installLaunchAgent(home, spec)
+		return installLaunchAgent(home, spec, *skipPermissions)
 	case "linux":
 		return installSystemdUserUnit(home, spec)
 	default:
@@ -622,7 +636,7 @@ func runServiceCmd(name string, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
-func installLaunchAgent(home string, spec serviceSpec) int {
+func installLaunchAgent(home string, spec serviceSpec, skipPermissions bool) int {
 	plistPath := launchAgentPlistPath(home)
 	if err := os.MkdirAll(filepath.Dir(plistPath), 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -655,6 +669,9 @@ func installLaunchAgent(home string, spec serviceSpec) int {
 	fmt.Printf("✓ Installed and started macOS LaunchAgent: %s\n", plistPath)
 	fmt.Printf("  Logs: %s\n", spec.LogPath)
 	fmt.Println("  Run `runneld pair` anytime to view your pairing QR code and token.")
+	if !skipPermissions {
+		runMacOSPermissionsWizard(spec.Addr, spec.BinaryPath, true)
+	}
 	return 0
 }
 

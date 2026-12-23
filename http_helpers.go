@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -155,6 +156,13 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+func writeJSONErrorWithCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]string{
+		"error": msg,
+		"code":  code,
+	})
+}
+
 func writeInternalError(w http.ResponseWriter, contextMsg string, err error) {
 	slog.Error(contextMsg, "err", err)
 	writeJSONError(w, http.StatusInternalServerError, "internal server error")
@@ -224,9 +232,25 @@ func writeFSError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusForbidden, "path is outside allowed roots")
 	case errors.Is(err, ErrNotRegularFile):
 		writeJSONError(w, http.StatusBadRequest, "path is not a regular file")
+	case errors.Is(err, ErrMacOSPermissionPending):
+		writeJSONErrorWithCode(
+			w,
+			http.StatusForbidden,
+			"macos_permission_prompt_pending",
+			"waiting for macOS folder permission on your Mac — click Allow on your Mac, or grant runneld Full Disk Access in System Settings → Privacy & Security and restart runneld",
+		)
 	case os.IsNotExist(err):
 		writeJSONError(w, http.StatusNotFound, "not found")
 	case os.IsPermission(err):
+		if runtime.GOOS == "darwin" {
+			writeJSONErrorWithCode(
+				w,
+				http.StatusForbidden,
+				"macos_permission_denied",
+				"permission denied — macOS blocked runneld from accessing this folder. Run `runneld permissions` on your Mac or grant runneld Full Disk Access in System Settings → Privacy & Security and restart runneld",
+			)
+			return
+		}
 		writeJSONError(w, http.StatusForbidden, "permission denied")
 	default:
 		writeInternalError(w, "filesystem operation failed", err)
