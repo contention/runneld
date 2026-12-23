@@ -34,6 +34,21 @@ go build -o runneld .
 ./runneld --addr :7681
 ```
 
+### Uninstalling
+
+Stop and remove the background service, remove any installed agent hooks, then delete the binary, config/token, and logs:
+
+```bash
+runneld service uninstall
+runneld hooks uninstall
+rm -f ~/.local/bin/runneld ~/Library/Logs/runneld.log
+rm -rf ~/.config/runneld
+```
+
+- If you installed to a custom `RUNNELD_DIR` (or `/usr/local/bin/runneld` as root), remove the binary from that path instead.
+- If the installer added `# runneld` / `export PATH="$HOME/.local/bin:$PATH"` to your `~/.zshrc` or `~/.bashrc`, you can optionally remove those lines too.
+- On macOS, you can also remove `runneld` from **System Settings → Privacy & Security → Full Disk Access** (or **Files & Folders**) if you granted it access.
+
 ## Subcommands
 
 | Command | Description |
