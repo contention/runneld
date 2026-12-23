@@ -143,10 +143,10 @@ func (q *QRCode) RenderTerminal() string {
 	return sb.String()
 }
 
-// RenderTerminalANSI renders the QR code using compact ANSI-colored half-blocks.
-// Uniform white/black module pairs use full-cell background spaces (\x1b[107m / \x1b[40m)
-// so terminal line-spacing does not bleed through the quiet zone or solid runs,
-// and explicit black/white colors keep contrast crisp on both light and dark themes.
+// RenderTerminalANSI renders the QR code using compact Unicode half-blocks with
+// a single consistent ANSI bright-white-on-black palette per line (\x1b[97;40m).
+// Keeping one uniform SGR state across all four half-block glyphs avoids font/color
+// misalignment in macOS Terminal.app while preserving contrast on both light and dark themes.
 func (q *QRCode) RenderTerminalANSI() string {
 	const quiet = 4
 	total := q.Size + quiet*2
@@ -160,42 +160,29 @@ func (q *QRCode) RenderTerminalANSI() string {
 	}
 
 	const (
-		styleWhiteBG = "\x1b[107m"
-		styleBlackBG = "\x1b[40m"
-		styleMixed   = "\x1b[30;107m"
-		styleReset   = "\x1b[0m"
+		styleLine  = "\x1b[97;40m"
+		styleReset = "\x1b[0m"
 	)
 
 	var sb strings.Builder
 	for r := 0; r < total; r += 2 {
-		curStyle := ""
+		sb.WriteString(styleLine)
 		for c := 0; c < total; c++ {
 			topLight := !isDark(r, c)
 			botLight := true
 			if r+1 < total {
 				botLight = !isDark(r+1, c)
 			}
-			var style string
-			var ch rune
 			switch {
 			case topLight && botLight:
-				style = styleWhiteBG
-				ch = ' '
-			case !topLight && !botLight:
-				style = styleBlackBG
-				ch = ' '
+				sb.WriteRune('█')
+			case topLight && !botLight:
+				sb.WriteRune('▀')
 			case !topLight && botLight:
-				style = styleMixed
-				ch = '▀'
-			default: // topLight && !botLight
-				style = styleMixed
-				ch = '▄'
+				sb.WriteRune('▄')
+			default:
+				sb.WriteRune(' ')
 			}
-			if style != curStyle {
-				sb.WriteString(style)
-				curStyle = style
-			}
-			sb.WriteRune(ch)
 		}
 		sb.WriteString(styleReset)
 		sb.WriteByte('\n')
@@ -204,11 +191,12 @@ func (q *QRCode) RenderTerminalANSI() string {
 }
 
 // RenderTerminalANSIFull renders each QR module as two spaces with explicit ANSI
-// black/white background colors and zero Unicode block glyphs. Because terminal
-// background fills always span 100% of the cell height including line spacing,
-// this avoids inter-line gaps in every terminal/font when the viewport is large enough.
+// black/white background colors and zero Unicode block glyphs (with a compact
+// 2-module white quiet zone). Because terminal background fills always span 100%
+// of the cell height including line spacing, this renders cleanly with no inter-line
+// gaps in macOS Terminal.app and other terminals.
 func (q *QRCode) RenderTerminalANSIFull() string {
-	const quiet = 4
+	const quiet = 2
 	total := q.Size + quiet*2
 	isDark := func(r, c int) bool {
 		rr := r - quiet
@@ -246,7 +234,7 @@ func (q *QRCode) RenderTerminalANSIFull() string {
 }
 
 // RenderTerminalFor selects the best terminal QR rendering style for the current
-// terminal capabilities and size.
+// terminal capabilities and width.
 func (q *QRCode) RenderTerminalFor(style string, isTTY, noColor bool, cols, rows int) string {
 	normalized := strings.ToLower(strings.TrimSpace(style))
 	if normalized == "plain" || !isTTY || noColor {
@@ -258,9 +246,9 @@ func (q *QRCode) RenderTerminalFor(style string, isTTY, noColor bool, cols, rows
 	case "compact":
 		return q.RenderTerminalANSI()
 	default: // "auto"
-		const quiet = 4
-		total := q.Size + quiet*2
-		if cols >= total*2 && rows >= total+6 {
+		const wideQuiet = 2
+		fullWidth := (q.Size + wideQuiet*2) * 2
+		if cols == 0 || cols >= fullWidth {
 			return q.RenderTerminalANSIFull()
 		}
 		return q.RenderTerminalANSI()

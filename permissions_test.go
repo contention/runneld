@@ -21,9 +21,13 @@ func TestUnitQRCodeTerminalRenderingStyles(t *testing.T) {
 		t.Fatalf("EncodeQR failed: %v", err)
 	}
 
-	const quiet = 4
-	total := qr.Size + quiet*2
-	expectedHalfRows := (total + 1) / 2
+	const (
+		compactQuiet = 4
+		wideQuiet    = 2
+	)
+	compactTotal := qr.Size + compactQuiet*2
+	wideTotal := qr.Size + wideQuiet*2
+	expectedHalfRows := (compactTotal + 1) / 2
 
 	plain := qr.RenderTerminal()
 	if strings.Contains(plain, "\x1b[") {
@@ -34,19 +38,13 @@ func TestUnitQRCodeTerminalRenderingStyles(t *testing.T) {
 	}
 
 	compact := qr.RenderTerminalANSI()
-	if !strings.Contains(compact, "\x1b[107m") || !strings.Contains(compact, "\x1b[40m") || !strings.Contains(compact, "\x1b[30;107m") {
-		t.Fatalf("compact ANSI rendering missing expected SGR codes")
-	}
-	if strings.Contains(compact, "█") {
-		t.Fatalf("compact ANSI rendering should use full-cell white background spaces instead of █")
-	}
 	compactLines := strings.Split(strings.TrimSuffix(compact, "\n"), "\n")
 	if len(compactLines) != expectedHalfRows {
 		t.Fatalf("compact row count = %d, want %d", len(compactLines), expectedHalfRows)
 	}
 	for i, line := range compactLines {
-		if !strings.HasSuffix(line, "\x1b[0m") {
-			t.Fatalf("compact line %d missing ANSI reset suffix", i)
+		if !strings.HasPrefix(line, "\x1b[97;40m") || !strings.HasSuffix(line, "\x1b[0m") {
+			t.Fatalf("compact line %d missing uniform ANSI prefix/reset", i)
 		}
 	}
 
@@ -58,8 +56,8 @@ func TestUnitQRCodeTerminalRenderingStyles(t *testing.T) {
 		t.Fatalf("wide ANSI rendering missing white/black background SGR codes")
 	}
 	wideLines := strings.Split(strings.TrimSuffix(wide, "\n"), "\n")
-	if len(wideLines) != total {
-		t.Fatalf("wide row count = %d, want %d", len(wideLines), total)
+	if len(wideLines) != wideTotal {
+		t.Fatalf("wide row count = %d, want %d", len(wideLines), wideTotal)
 	}
 
 	// Verify style selection matrix.
@@ -72,11 +70,11 @@ func TestUnitQRCodeTerminalRenderingStyles(t *testing.T) {
 	if got := qr.RenderTerminalFor("plain", true, false, 160, 80); got != plain {
 		t.Fatalf("explicit plain style should return plain rendering")
 	}
-	if got := qr.RenderTerminalFor("auto", true, false, 80, 24); got != compact {
-		t.Fatalf("auto style on 80x24 terminal should select compact ANSI rendering")
+	if got := qr.RenderTerminalFor("auto", true, false, wideTotal*2-2, 24); got != compact {
+		t.Fatalf("auto style on narrow terminal should select compact ANSI rendering to avoid line wrapping")
 	}
-	if got := qr.RenderTerminalFor("auto", true, false, total*2, total+6); got != wide {
-		t.Fatalf("auto style on large terminal should select gapless wide ANSI rendering")
+	if got := qr.RenderTerminalFor("auto", true, false, wideTotal*2, 24); got != wide {
+		t.Fatalf("auto style when terminal is wide enough should select gapless wide ANSI rendering regardless of row count")
 	}
 	if got := qr.RenderTerminalFor("wide", true, false, 80, 24); got != wide {
 		t.Fatalf("explicit wide style should return wide ANSI rendering")
