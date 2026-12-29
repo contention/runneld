@@ -69,7 +69,7 @@ rm -rf ~/.config/runneld
 | `--socket` | `TMUX_SOCKET` | default server | Optional `tmux -L <socket>` server name. |
 | `--tls-cert`, `--tls-key` | — | off | Enable native HTTPS/WSS when both paths are supplied. |
 | `--fs-root` | `RUNNELD_FS_ROOTS` | unrestricted | Optional comma-separated root directories allowed for `/fs/*`, `/git/*`, and session directories. |
-| `--read-only` | — | `false` | Disable `PUT /fs/file`, mutating `/git/*`, `/tailscale/serve/*`, session mutations, and interactive PTY writes (`tmux attach -r`). |
+| `--read-only` | — | `false` | Disable `POST /fs/dirs`, `PUT /fs/file`, mutating `/git/*`, `/tailscale/serve/*`, session mutations, and interactive PTY writes (`tmux attach -r`). |
 | `--allow-query-token` | — | `false` | Opt-in legacy `?token=` query parameter auth (disabled by default; prefer `Authorization: Bearer`). |
 | `--trust-proxy` | — | `false` | Trust `X-Forwarded-For` / `X-Real-IP` headers from loopback reverse proxies for per-client rate limiting. |
 | `--disable-funnel` | — | `false` | Disallow exposing local ports publicly via Tailscale Funnel (`funnel: true`). |
@@ -95,9 +95,11 @@ All routes except `GET /health` require `Authorization: Bearer <token>` (failed 
 
 ### Filesystem
 - `GET /fs/dirs?path=...&hidden=1` — list subdirectories and OS-aware quick roots (macOS `/Volumes/*`; Linux `/`, `/srv`, mounted `/mnt/*`, `/media/*`)
+- `POST /fs/dirs` — create a new directory (`{"path":"..."}`)
 - `GET /fs/list?path=...&hidden=1` — list directories and files (capped at 5,000 entries)
 - `GET /fs/file?path=...` — read regular UTF-8 file (up to 2 MB) with SHA-256 hash
 - `PUT /fs/file` — atomic conflict-checked save (`{"path":"...","content":"...","expected_sha256":"...","force":false}`)
+- `GET /fs/download?path=...` — stream raw file bytes (text or binary, up to 256 MB) for saving/sharing on device
 
 ### Git
 - `GET /git/status?path=...` — repo status (`--porcelain=v2 -z`), branch/ahead/behind, and recent 20 commits

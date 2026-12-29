@@ -5,21 +5,28 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
 const (
-	maxFileReadBytes = 2 * 1024 * 1024 // 2 MB cap for text preview/editing
-	maxListEntries   = 5000            // Guard against huge dirs like node_modules
-	quickRootsTTL    = 30 * time.Second
+	maxFileReadBytes     = 2 * 1024 * 1024   // 2 MB cap for text preview/editing
+	maxFileDownloadBytes = 256 * 1024 * 1024 // 256 MB cap for raw file downloads
+	maxListEntries       = 5000              // Guard against huge dirs like node_modules
+	quickRootsTTL        = 30 * time.Second
 )
+
+type DirCreateRequest struct {
+	Path string `json:"path"`
+}
 
 type DirEntry struct {
 	Name string `json:"name"`
@@ -222,6 +229,75 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleCreateDir(w http.ResponseWriter, r *http.Request) {
+	home := s.homeDir
+	req, ok := decodeJSONBody[DirCreateRequest](w, r, 4096, false)
+	if !ok {
+		return
+	}
+
+	rawPath := strings.TrimSpace(req.Path)
+	if rawPath == "" {
+		writeJSONError(w, http.StatusBadRequest, "path is required")
+		return
+	}
+
+	cleanPath := resolvePath(rawPath, home)
+	if cleanPath == "/" {
+		writeJSONError(w, http.StatusBadRequest, "cannot create root directory")
+		return
+	}
+	if err := s.checkAllowedPath(cleanPath); err != nil {
+		writeFSError(w, err)
+		return
+	}
+	parent := filepath.Dir(cleanPath)
+	if err := s.checkAllowedPath(parent); err != nil {
+		writeFSError(w, err)
+		return
+	}
+
+	if info, err := os.Lstat(cleanPath); err == nil {
+		if info.IsDir() {
+			writeJSONError(w, http.StatusConflict, "folder already exists")
+		} else {
+			writeJSONError(w, http.StatusConflict, "a file already exists at that path")
+		}
+		return
+	} else if !os.IsNotExist(err) {
+		writeFSError(w, err)
+		return
+	}
+
+	parentInfo, err := os.Stat(parent)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeJSONError(w, http.StatusNotFound, "parent directory does not exist")
+			return
+		}
+		writeFSError(w, err)
+		return
+	}
+	if !parentInfo.IsDir() {
+		writeJSONError(w, http.StatusBadRequest, "parent path is not a directory")
+		return
+	}
+
+	if err := os.Mkdir(cleanPath, 0o755); err != nil {
+		if os.IsExist(err) {
+			writeJSONError(w, http.StatusConflict, "folder already exists")
+			return
+		}
+		writeFSError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, DirEntry{
+		Name: filepath.Base(cleanPath),
+		Path: cleanPath,
+	})
+}
+
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	home := s.homeDir
 	cleanPath := resolvePath(r.URL.Query().Get("path"), home)
@@ -413,6 +489,98 @@ func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
 	baseResp.Content = string(data)
 	baseResp.SHA256 = hex.EncodeToString(sum[:])
 	writeJSON(w, http.StatusOK, baseResp)
+}
+
+func (s *Server) effectiveMaxFileDownloadBytes() int64 {
+	if s.maxFileDownloadBytes > 0 {
+		return s.maxFileDownloadBytes
+	}
+	return maxFileDownloadBytes
+}
+
+func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
+	home := s.homeDir
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if rawPath == "" {
+		writeJSONError(w, http.StatusBadRequest, "path is required")
+		return
+	}
+
+	cleanPath := resolvePath(rawPath, home)
+	if err := s.checkAllowedPath(cleanPath); err != nil {
+		writeFSError(w, err)
+		return
+	}
+
+	// Open with O_NONBLOCK so a racing symlink swap to a FIFO never blocks open().
+	f, err := os.OpenFile(cleanPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		writeFSError(w, err)
+		return
+	}
+	defer f.Close()
+
+	// Stat the opened file descriptor directly to avoid Stat->Open TOCTOU races.
+	info, err := f.Stat()
+	if err != nil {
+		writeFSError(w, err)
+		return
+	}
+	if info.IsDir() {
+		writeJSONError(w, http.StatusBadRequest, "path is a directory")
+		return
+	}
+	if !info.Mode().IsRegular() {
+		writeFSError(w, ErrNotRegularFile)
+		return
+	}
+
+	size := info.Size()
+	limit := s.effectiveMaxFileDownloadBytes()
+	if size > limit {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "file exceeds 256 MB download limit")
+		return
+	}
+
+	name := filepath.Base(cleanPath)
+	contentType := mime.TypeByExtension(filepath.Ext(name))
+	var sniffPrefix []byte
+	if contentType == "" {
+		if size > 0 {
+			sniffLen := min(size, int64(512))
+			buf := make([]byte, sniffLen)
+			n, readErr := io.ReadFull(f, buf)
+			if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+				writeFSError(w, readErr)
+				return
+			}
+			sniffPrefix = buf[:n]
+			if n > 0 {
+				contentType = http.DetectContentType(sniffPrefix)
+			}
+		}
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+	}
+
+	w.Header().Set("Content-Type", contentType)
+	if disposition := mime.FormatMediaType("attachment", map[string]string{"filename": name}); disposition != "" {
+		w.Header().Set("Content-Disposition", disposition)
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+
+	if len(sniffPrefix) > 0 {
+		if _, err := w.Write(sniffPrefix); err != nil {
+			return
+		}
+	}
+	remaining := size - int64(len(sniffPrefix))
+	if remaining > 0 {
+		_, _ = io.Copy(w, io.LimitReader(f, remaining))
+	}
 }
 
 func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {

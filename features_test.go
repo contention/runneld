@@ -7,9 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -441,5 +443,203 @@ func TestUnitQRCodeAndServiceTemplates(t *testing.T) {
 	unit := renderSystemdUnit(spec)
 	if !strings.Contains(unit, "ExecStart=/usr/local/bin/runneld --addr :7681 --token-file /home/alice/.config/runneld/token --read-only") {
 		t.Fatalf("unexpected systemd unit output:\n%s", unit)
+	}
+}
+
+func TestUnitCreateDirEndpoint(t *testing.T) {
+	const token = "unit-test-token-value-1234567890"
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	srv := NewServer(NewTmuxClient("unused"), token, ServerConfig{
+		HomeDir: root,
+		FSRoots: []string{root},
+	})
+	handler := srv.Handler()
+
+	postDir := func(h http.Handler, path string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(DirCreateRequest{Path: path})
+		req := httptest.NewRequest(http.MethodPost, "/fs/dirs", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Happy path creates directory and returns 201 + DirEntry.
+	newDir := filepath.Join(root, "my-new-project")
+	rec := postDir(handler, newDir)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created DirEntry
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if created.Name != "my-new-project" || created.Path != newDir {
+		t.Fatalf("unexpected created entry: %+v", created)
+	}
+	if info, err := os.Stat(newDir); err != nil || !info.IsDir() {
+		t.Fatalf("expected directory on disk at %s, err=%v", newDir, err)
+	}
+
+	// 2. Duplicate folder returns 409 Conflict.
+	rec = postDir(handler, newDir)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate folder, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Collision with existing file returns 409 Conflict.
+	existingFile := filepath.Join(root, "readme.txt")
+	if err := os.WriteFile(existingFile, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = postDir(handler, existingFile)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for file collision, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Missing parent returns 404 Not Found.
+	rec = postDir(handler, filepath.Join(root, "does-not-exist", "child"))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing parent, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Empty path or root returns 400 Bad Request.
+	if rec = postDir(handler, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty path, got %d", rec.Code)
+	}
+	if rec = postDir(handler, "/"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for root path, got %d", rec.Code)
+	}
+
+	// 6. Outside --fs-root and symlink escape both return 403 Forbidden.
+	rec = postDir(handler, filepath.Join(outside, "escaped"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for outside fs-root, got %d: %s", rec.Code, rec.Body.String())
+	}
+	linkPath := filepath.Join(root, "escape-link")
+	if err := os.Symlink(outside, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	rec = postDir(handler, filepath.Join(linkPath, "escaped-via-symlink"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for symlink escape, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Read-only mode rejects folder creation with 403 Forbidden.
+	roSrv := NewServer(NewTmuxClient("unused"), token, ServerConfig{
+		HomeDir:  root,
+		FSRoots:  []string{root},
+		ReadOnly: true,
+	})
+	rec = postDir(roSrv.Handler(), filepath.Join(root, "blocked-ro"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 in read-only mode, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestUnitDownloadFileEndpoint(t *testing.T) {
+	const token = "unit-test-token-value-1234567890"
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	srv := NewServer(NewTmuxClient("unused"), token, ServerConfig{
+		HomeDir:  root,
+		FSRoots:  []string{root},
+		ReadOnly: true, // Downloads must remain available in --read-only mode.
+	})
+	handler := srv.Handler()
+
+	getDownload := func(h http.Handler, path string) *httptest.ResponseRecorder {
+		u := "/fs/download?path=" + url.QueryEscape(path)
+		req := httptest.NewRequest(http.MethodGet, u, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Binary file downloads verbatim without gzip stripping Content-Length.
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0xFF, 0xFE}
+	pngPath := filepath.Join(root, "diagram v1.png")
+	if err := os.WriteFile(pngPath, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := getDownload(handler, pngPath)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for png download, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !bytes.Equal(rec.Body.Bytes(), pngBytes) {
+		t.Fatalf("downloaded bytes mismatch: got %x want %x", rec.Body.Bytes(), pngBytes)
+	}
+	if got := rec.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("expected no Content-Encoding on /fs/download, got %q", got)
+	}
+	if got := rec.Header().Get("Content-Length"); got != strconv.Itoa(len(pngBytes)) {
+		t.Fatalf("expected Content-Length=%d, got %q", len(pngBytes), got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("expected Cache-Control=no-store, got %q", got)
+	}
+	if disp := rec.Header().Get("Content-Disposition"); !strings.Contains(disp, "attachment") || !strings.Contains(disp, "diagram v1.png") {
+		t.Fatalf("unexpected Content-Disposition: %q", disp)
+	}
+
+	// 2. Extensionless file exercises sniff prefix + remaining body stream.
+	noExtBytes := bytes.Repeat([]byte("hello-runnel-stream\n"), 64)
+	noExtPath := filepath.Join(root, "Makefile")
+	if err := os.WriteFile(noExtPath, noExtBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = getDownload(handler, noExtPath)
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), noExtBytes) {
+		t.Fatalf("extensionless download failed: status=%d len=%d want=%d", rec.Code, rec.Body.Len(), len(noExtBytes))
+	}
+
+	// 3. Empty file downloads cleanly with Content-Length: 0.
+	emptyPath := filepath.Join(root, "empty.bin")
+	if err := os.WriteFile(emptyPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = getDownload(handler, emptyPath)
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 || rec.Header().Get("Content-Length") != "0" {
+		t.Fatalf("empty file download failed: status=%d len=%d cl=%q", rec.Code, rec.Body.Len(), rec.Header().Get("Content-Length"))
+	}
+
+	// 4. File larger than 2 MB (/fs/file preview cap) still downloads cleanly.
+	bigBytes := bytes.Repeat([]byte{0xAB, 0xCD, 0x00, 0xEF}, (2*1024*1024+4096)/4)
+	bigPath := filepath.Join(root, "archive.bin")
+	if err := os.WriteFile(bigPath, bigBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = getDownload(handler, bigPath)
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), bigBytes) {
+		t.Fatalf("large file download failed: status=%d len=%d want=%d", rec.Code, rec.Body.Len(), len(bigBytes))
+	}
+
+	// 5. Enforces download size cap with 413 Request Entity Too Large.
+	srv.maxFileDownloadBytes = 1024
+	rec = getDownload(handler, noExtPath)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized download, got %d: %s", rec.Code, rec.Body.String())
+	}
+	srv.maxFileDownloadBytes = 0
+
+	// 6. Rejects directory (400), missing file (404), and outside --fs-root (403).
+	if rec = getDownload(handler, root); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for directory download, got %d", rec.Code)
+	}
+	if rec = getDownload(handler, filepath.Join(root, "missing.dat")); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing file, got %d", rec.Code)
+	}
+	outsideFile := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rec = getDownload(handler, outsideFile); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for outside fs-root download, got %d", rec.Code)
 	}
 }

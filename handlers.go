@@ -100,6 +100,7 @@ type Server struct {
 	fdaProbePaths         []string
 	dirOpenTimeout        time.Duration
 	dirOpenFn             func(path string) dirOpenResult
+	maxFileDownloadBytes  int64
 }
 
 func NewServer(tmux *TmuxClient, token string, cfgs ...ServerConfig) *Server {
@@ -344,9 +345,11 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("GET /sessions/{name}/cwd", s.handleSessionCWD)
 	authed.HandleFunc("GET /sessions/{name}/attach", s.handleAttach)
 	authed.HandleFunc("GET /fs/dirs", s.handleListDirs)
+	authed.HandleFunc("POST /fs/dirs", s.requireWritable(s.handleCreateDir))
 	authed.HandleFunc("GET /fs/list", s.handleListFiles)
 	authed.HandleFunc("GET /fs/file", s.handleReadFile)
 	authed.HandleFunc("PUT /fs/file", s.requireWritable(s.handleWriteFile))
+	authed.HandleFunc("GET /fs/download", s.handleDownloadFile)
 	authed.HandleFunc("GET /permissions", s.handlePermissionsStatus)
 	authed.HandleFunc("POST /permissions/probe", s.handlePermissionsProbe)
 	authed.HandleFunc("GET /git/status", s.handleGitStatus)

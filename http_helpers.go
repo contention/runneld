@@ -126,6 +126,7 @@ func (g *gzipResponseWriter) Close() {
 func withGzip(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead ||
+			r.URL.Path == "/fs/download" ||
 			r.Header.Get("Upgrade") != "" ||
 			!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 			next.ServeHTTP(w, r)
